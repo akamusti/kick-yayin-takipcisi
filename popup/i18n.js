@@ -183,10 +183,14 @@ function t(key, lang) {
   return getLang(lang)[key] || I18N[DEFAULT_LANG][key] || key;
 }
 
+let savedLangCache = null;
+
 async function getSavedLang() {
+  if (savedLangCache && I18N[savedLangCache]) return savedLangCache;
   try {
     const data = await chrome.storage.local.get(["lang"]);
     if (data.lang && I18N[data.lang]) {
+      savedLangCache = data.lang;
       return data.lang;
     }
   } catch (e) {
@@ -196,6 +200,7 @@ async function getSavedLang() {
 }
 
 async function saveLang(lang) {
+  savedLangCache = lang;
   try {
     await chrome.storage.local.set({ lang: lang });
   } catch (e) {
