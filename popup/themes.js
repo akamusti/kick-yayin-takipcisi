@@ -129,18 +129,6 @@ const THEMES = {
 
 const DEFAULT_THEME = "kick";
 
-async function getSavedTheme() {
-  try {
-    const data = await chrome.storage.local.get(["theme"]);
-    if (data.theme && THEMES[data.theme]) {
-      return data.theme;
-    }
-  } catch (e) {
-    console.error("Tema okunamadı:", e);
-  }
-  return DEFAULT_THEME;
-}
-
 function applyTheme(themeId) {
   const theme = THEMES[themeId] || THEMES[DEFAULT_THEME];
   const root = document.documentElement;
@@ -158,8 +146,8 @@ async function saveTheme(themeId) {
   }
 }
 
-async function restoreTheme() {
-  const id = await getSavedTheme();
+function restoreTheme(theme) {
+  const id = Object.hasOwn(THEMES, theme) ? theme : DEFAULT_THEME;
   applyTheme(id);
   return id;
 }

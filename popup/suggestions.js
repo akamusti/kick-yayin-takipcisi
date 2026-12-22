@@ -1,16 +1,10 @@
 const SUGGESTED_CHANNELS = ["mericb"];
 
-async function getSuggestionPrefs() {
-  try {
-    const data = await chrome.storage.local.get(["showSuggestions", "dismissedSuggestions"]);
-    return {
-      showSuggestions: data.showSuggestions !== false,
-      dismissedSuggestions: data.dismissedSuggestions || []
-    };
-  } catch (e) {
-    console.error("Öneri ayarları okunamadı:", e);
-    return { showSuggestions: true, dismissedSuggestions: [] };
-  }
+function getSuggestionPrefs(data) {
+  return {
+    showSuggestions: data.showSuggestions !== false,
+    dismissedSuggestions: data.dismissedSuggestions || []
+  };
 }
 
 async function setShowSuggestions(enabled) {

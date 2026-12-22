@@ -27,25 +27,26 @@ function createSvgIcon(pathData) {
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
-  await Promise.all([restoreLang(), restoreTheme()]);
-
-  const currentLang = await getSavedLang();
+  // Açılışta tüm bileşenler aynı ayar ve kanal verisini kullanır.
+  const data = await chrome.storage.local.get([
+    ...CHANNEL_KEYS, "lang", "theme", "notificationsEnabled", "notifyStartHour",
+    "notifyEndHour", "notificationSound"
+  ]);
+  const currentLang = restoreLang(data.lang);
+  const currentTheme = restoreTheme(data.theme);
   setupTabs();
   setupLangButtons(currentLang);
-  setupThemeGrid();
+  setupThemeGrid(currentTheme);
   setupNotificationTest();
   setupSearch();
   setupBackup();
   setupRefresh();
-  await Promise.all([
-    setupSuggestionsToggle(),
-    setupNotificationsToggle(),
-    setupNotifyHours(),
-    setupIntervalSelect(),
-    setupSoundSelect()
-  ]);
-  // Açılışta toplu kontrol tetiklemiyoruz; loadChannels cache'i kullanır, bayat kanalları kendisi tazeler
-  loadChannels();
+  setupSuggestionsToggle(data);
+  setupNotificationsToggle(data);
+  setupNotifyHours(data);
+  setupIntervalSelect(data);
+  setupSoundSelect(data);
+  loadChannels(data);
 
   const addChannelBtn = document.getElementById("add-channel-btn");
   const channelInput = document.getElementById("channel-input");
@@ -136,8 +137,7 @@ function setupLangButtons(currentLang) {
       await saveLang(lang);
       applyLang(lang);
       buttons.forEach((b) => b.classList.toggle("selected", b.dataset.lang === lang));
-      await restoreTheme();
-      setupThemeGrid();
+      setupThemeGrid(document.documentElement.dataset.theme);
       await refreshStaticTexts();
       loadChannels();
     });
@@ -152,11 +152,10 @@ async function refreshStaticTexts() {
   renderStats();
 }
 
-async function setupThemeGrid() {
+async function setupThemeGrid(currentTheme) {
   const grid = document.getElementById("theme-grid");
   if (!grid) return;
 
-  const currentTheme = await getSavedTheme();
   const lang = await getSavedLang();
   grid.textContent = "";
 
@@ -201,11 +200,10 @@ async function setupThemeGrid() {
   });
 }
 
-async function setupNotificationsToggle() {
+function setupNotificationsToggle(data) {
   const toggle = document.getElementById("toggle-notifications");
   if (!toggle) return;
 
-  const data = await chrome.storage.local.get(["notificationsEnabled"]);
   toggle.checked = data.notificationsEnabled !== false;
 
   toggle.addEventListener("change", async () => {
@@ -213,7 +211,7 @@ async function setupNotificationsToggle() {
   });
 }
 
-async function setupNotifyHours() {
+function setupNotifyHours(data) {
   const startSelect = document.getElementById("notify-start-hour");
   const endSelect = document.getElementById("notify-end-hour");
   if (!startSelect || !endSelect) return;
@@ -229,7 +227,6 @@ async function setupNotifyHours() {
   };
   populate();
 
-  const data = await chrome.storage.local.get(["notifyStartHour", "notifyEndHour"]);
   startSelect.value = String(typeof data.notifyStartHour === "number" ? data.notifyStartHour : 0);
   endSelect.value = String(typeof data.notifyEndHour === "number" ? data.notifyEndHour : 23);
 
@@ -270,7 +267,6 @@ function setupRefresh() {
   const statsBtn = document.getElementById("stats-refresh-btn");
   if (btn) btn.addEventListener("click", () => manualRefresh(btn));
   if (statsBtn) statsBtn.addEventListener("click", () => manualRefresh(statsBtn));
-  updateRefreshStatus();
 }
 
 async function manualRefresh(btn) {
@@ -329,12 +325,12 @@ function scheduleStatusReset() {
 }
 
 // Kalıcı durum satırı: "Son kontrol: 20:35 · her 1 dakika"
-async function updateRefreshStatus() {
+async function updateRefreshStatus(data) {
   const el = document.getElementById("refresh-status");
   if (!el) return;
 
   const lang = await getSavedLang();
-  const data = await chrome.storage.local.get(["lastCheckTime", "checkIntervalMinutes"]);
+  data ??= await chrome.storage.local.get(["lastCheckTime", "checkIntervalMinutes"]);
   const interval = INTERVAL_OPTIONS.includes(Number(data.checkIntervalMinutes))
     ? Number(data.checkIntervalMinutes)
     : DEFAULT_CHECK_INTERVAL;
@@ -351,12 +347,12 @@ async function updateRefreshStatus() {
 }
 
 // ---- Kontrol sıklığı ayarı ----
-async function setupIntervalSelect() {
+async function setupIntervalSelect(data) {
   const select = document.getElementById("interval-select");
   if (!select) return;
 
   const lang = await getSavedLang();
-  const data = await chrome.storage.local.get(["checkIntervalMinutes"]);
+  data ??= await chrome.storage.local.get(["checkIntervalMinutes"]);
   const current = INTERVAL_OPTIONS.includes(Number(data.checkIntervalMinutes))
     ? Number(data.checkIntervalMinutes)
     : DEFAULT_CHECK_INTERVAL;
@@ -379,12 +375,12 @@ async function setupIntervalSelect() {
 }
 
 // ---- Bildirim sesi ayarı ----
-async function setupSoundSelect() {
+async function setupSoundSelect(data) {
   const select = document.getElementById("sound-select");
   if (!select) return;
 
   const lang = await getSavedLang();
-  const data = await chrome.storage.local.get(["notificationSound"]);
+  data ??= await chrome.storage.local.get(["notificationSound"]);
   const current = SOUND_OPTIONS.includes(data.notificationSound) ? data.notificationSound : "system";
   const labels = { system: "sound_system", chime: "sound_chime", silent: "sound_silent" };
 
@@ -434,12 +430,12 @@ function statInfoRow(label, value) {
   return row;
 }
 
-async function renderStats() {
+async function renderStats(data) {
   const grid = document.querySelector(".stats-grid");
   if (!grid) return;
 
   const lang = await getSavedLang();
-  const data = await chrome.storage.local.get([
+  data ??= await chrome.storage.local.get([
     "channels",
     "mutedChannels",
     "lastCheckTime",
@@ -583,7 +579,13 @@ async function fetchChannels(names) {
   return results;
 }
 
-function renderChannelResults(container, results, pinnedChannels) {
+const CHANNEL_KEYS = [
+  "channels", "pinnedChannels", "mutedChannels", "channelCache", "checkIntervalMinutes",
+  "lastCheckTime", "lastApiErrorCount", "showSuggestions", "dismissedSuggestions"
+];
+
+function renderChannelResults(container, results, data) {
+  const pinnedChannels = data.pinnedChannels || [];
   const sorted = [...results].sort((a, b) => {
     const aPinned = pinnedChannels.includes(a.name) ? 2 : 0;
     const bPinned = pinnedChannels.includes(b.name) ? 2 : 0;
@@ -599,22 +601,16 @@ function renderChannelResults(container, results, pinnedChannels) {
   });
 
   applySearchFilter();
-  renderSuggestions();
-  updateRefreshStatus();
-  renderStats();
+  renderStats(data);
 }
 
-async function loadChannels() {
+async function loadChannels(data) {
   const container = document.getElementById("channel-list");
   if (!container) return;
 
-  const data = await chrome.storage.local.get([
-    "channels",
-    "pinnedChannels",
-    "mutedChannels",
-    "channelCache",
-    "checkIntervalMinutes"
-  ]);
+  data ??= await chrome.storage.local.get(CHANNEL_KEYS);
+  renderSuggestions(data);
+  updateRefreshStatus(data);
   const channels = data.channels || [];
   const pinnedChannels = data.pinnedChannels || [];
   pinnedChannelsCache = pinnedChannels;
@@ -630,9 +626,7 @@ async function loadChannels() {
     emptyDiv.textContent = t("empty", lang);
     container.appendChild(emptyDiv);
     applySearchFilter();
-    renderSuggestions();
-    updateRefreshStatus();
-    renderStats();
+    renderStats(data);
     return;
   }
 
@@ -653,7 +647,7 @@ async function loadChannels() {
   );
 
   if (cachedResults.some((r) => r.data)) {
-    renderChannelResults(container, cachedResults, pinnedChannels);
+    renderChannelResults(container, cachedResults, data);
   }
 
   const staleChannels = channels.filter((name) => !isFresh(cache[name]));
@@ -681,14 +675,14 @@ async function loadChannels() {
   }
 
   const results = channels.map((name, i) => fetchedByName.get(name) || cachedResults[i]);
-  renderChannelResults(container, results, pinnedChannels);
+  renderChannelResults(container, results, data);
 }
 
-async function setupSuggestionsToggle() {
+function setupSuggestionsToggle(data) {
   const toggle = document.getElementById("toggle-suggestions");
   if (!toggle) return;
 
-  const prefs = await getSuggestionPrefs();
+  const prefs = getSuggestionPrefs(data);
   toggle.checked = prefs.showSuggestions;
 
   toggle.addEventListener("change", async () => {
@@ -697,13 +691,13 @@ async function setupSuggestionsToggle() {
   });
 }
 
-async function renderSuggestions() {
+async function renderSuggestions(data) {
   const section = document.getElementById("suggested-section");
   const container = document.getElementById("suggested-list");
   if (!section || !container) return;
 
-  const prefs = await getSuggestionPrefs();
-  const data = await chrome.storage.local.get(["channels"]);
+  data ??= await chrome.storage.local.get(["channels", "showSuggestions", "dismissedSuggestions"]);
+  const prefs = getSuggestionPrefs(data);
   const channels = data.channels || [];
 
   const visible = prefs.showSuggestions
