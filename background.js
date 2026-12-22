@@ -107,7 +107,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
   // "Şimdi Kontrol Et": kontrolü bekler ve özeti popup'a döndürür
   if (request.action === "checkNow") {
-    checkStreamsAndSetBadge()
+    checkStreamsAndSetBadge({ force: true })
       .then((summary) => sendResponse(summary || {}))
       .catch((e) => {
         console.error("Manuel kontrol hatası:", e);
@@ -156,7 +156,9 @@ function setLiveBadgeTextColor(color) {
 // Yayın durumlarını paralel (hızlı) sorgulayan, rozeti güncelleyen ve bildirim gönderen ana fonksiyon
 const MAX_RETRIES = 2;
 const RETRY_DELAY_MS = 1000;
-const REQUEST_TIMEOUT_MS = 15000;
+const REQUEST_TIMEOUT_MS = 6000;
+const MAX_CONCURRENT_REQUESTS = 6;
+const CACHE_FRESH_MS = 20000;
 
 // Kick API için yeniden denemeli fetch sarmalayıcı
 async function fetchWithRetry(url, attempt = 1) {
@@ -179,10 +181,21 @@ async function fetchWithRetry(url, attempt = 1) {
   }
 }
 
-async function checkStreamsAndSetBadge() {
+// Aynı anda ikinci bir tur başlatma: süren tur varsa onun sonucunu bekle
+let checkInProgress = null;
+
+function checkStreamsAndSetBadge(options = {}) {
+  if (checkInProgress) return checkInProgress;
+  checkInProgress = doCheckStreamsAndSetBadge(options).finally(() => {
+    checkInProgress = null;
+  });
+  return checkInProgress;
+}
+
+async function doCheckStreamsAndSetBadge(options = {}) {
   const checkedAt = Date.now();
   try {
-    const data = await chrome.storage.local.get(["channels", "liveStates", "notificationsEnabled", "notifyStartHour", "notifyEndHour", "mutedChannels"]);
+    const data = await chrome.storage.local.get(["channels", "liveStates", "notificationsEnabled", "notifyStartHour", "notifyEndHour", "mutedChannels", "channelCache", "lastCheckTime", "lastApiErrorCount"]);
     const channels = data.channels || [];
     const liveStates = data.liveStates || {};
     const mutedChannels = data.mutedChannels || [];
@@ -193,35 +206,70 @@ async function checkStreamsAndSetBadge() {
     const nowHour = new Date().getHours();
     const inNotifyWindow = isInHourWindow(nowHour, notifyStartHour, notifyEndHour);
 
+    // Çok yakın zamanda yapılmış bir kontrolün tekrarı: ağa çıkmadan özeti döndür
+    if (!options.force && typeof data.lastCheckTime === "number" && checkedAt - data.lastCheckTime < CACHE_FRESH_MS) {
+      const liveCount = channels.filter((c) => liveStates[c]).length;
+      if (liveCount > 0) {
+        setLiveBadge(liveCount.toString());
+        setLiveBadgeColor("#53FC18");
+        setLiveBadgeTextColor("#000000");
+      } else {
+        setLiveBadge("");
+      }
+      return {
+        total: channels.length,
+        live: liveCount,
+        errors: data.lastApiErrorCount || 0,
+        muted: mutedChannels.filter((c) => channels.includes(c)).length,
+        mutedLive: 0,
+        lastCheckTime: data.lastCheckTime
+      };
+    }
+
     if (channels.length === 0) {
       setLiveBadge("");
       await chrome.storage.local.set({ lastCheckTime: checkedAt, lastApiErrorCount: 0 });
       return { total: 0, live: 0, errors: 0, muted: 0, lastCheckTime: checkedAt };
     }
 
-    // İstekleri tek tek beklemek yerine Promise.all ile paralel atıyoruz (Hız artışı sağlar)
-    const requests = channels.map(async (channel, index) => {
-      // Paralel istek patlaması Cloudflare'e takılmasın diye kademeli başlat
-      if (index > 0) {
-        await new Promise((r) => setTimeout(r, index * 300));
-      }
-      try {
-        const response = await fetchWithRetry(`https://kick.com/api/v1/channels/${channel}`);
-        if (response.ok) {
-          const result = await response.json();
-          return { channel, ok: true, isLive: result.livestream !== null, result };
+    // Sınırlı eşzamanlılık: Cloudflare'i yormadan, kademeli bekleme olmadan hızlı çek
+    const results = new Array(channels.length);
+    let nextIndex = 0;
+    async function fetchWorker() {
+      while (nextIndex < channels.length) {
+        const index = nextIndex++;
+        const channel = channels[index];
+        try {
+          const response = await fetchWithRetry(`https://kick.com/api/v1/channels/${channel}`);
+          if (response.ok) {
+            const result = await response.json();
+            results[index] = { channel, ok: true, isLive: result.livestream !== null, result };
+            continue;
+          }
+          console.warn(`${channel} API yanıtı alınamadı: HTTP ${response.status}`);
+        } catch (e) {
+          console.error(`${channel} kontrol edilemedi:`, e?.name || typeof e, e?.message || e);
         }
-        console.warn(`${channel} API yanıtı alınamadı: HTTP ${response.status}`);
-      } catch (e) {
-        console.error(`${channel} kontrol edilemedi:`, e?.name || typeof e, e?.message || e);
+        results[index] = { channel, ok: false, isLive: null, result: null };
       }
-      return { channel, ok: false, isLive: null, result: null };
-    });
-
-    const results = await Promise.all(requests);
+    }
+    await Promise.all(
+      Array.from({ length: Math.min(MAX_CONCURRENT_REQUESTS, channels.length) }, fetchWorker)
+    );
 
     const failureCount = results.filter((r) => !r.ok).length;
     const update = { lastCheckTime: checkedAt, lastApiErrorCount: failureCount };
+    // Popup'ın aynı veriyi tekrar çekmemesi için kanal verisini cache'le
+    const previousCache = data.channelCache || {};
+    const channelCache = {};
+    for (const item of results) {
+      if (item.ok) {
+        channelCache[item.channel] = { data: item.result, fetchedAt: checkedAt };
+      } else if (previousCache[item.channel]?.data) {
+        channelCache[item.channel] = previousCache[item.channel];
+      }
+    }
+    update.channelCache = channelCache;
     if (failureCount > 0) {
       update.lastApiErrorTimestamp = checkedAt;
     }
