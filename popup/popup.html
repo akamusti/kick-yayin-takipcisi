@@ -61,6 +61,10 @@
       </div>
 
       <div id="channel-list"></div>
+      <label class="live-filter">
+        <input type="checkbox" id="toggle-live-only" />
+        <span data-i18n="live_only">Sadece canlı yayınlar</span>
+      </label>
       <div id="search-no-results" class="empty-msg hidden"></div>
 
       <div id="suggested-section" class="hidden">
@@ -115,6 +119,24 @@
         </label>
       </div>
 
+      <div class="setting-row">
+        <label for="toggle-stream-end" class="setting-label" data-i18n="stream_end_notifications">Yayın bitiş bildirimleri</label>
+        <label class="switch">
+          <input type="checkbox" id="toggle-stream-end" />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="setting-row">
+        <label for="notification-pause" class="setting-label" data-i18n="pause_notifications">Bildirimleri ertele</label>
+        <select id="notification-pause" class="hour-select setting-select">
+          <option value="" data-i18n="pause_choose">Süre seç</option>
+          <option value="0" data-i18n="pause_resume">Devam et</option>
+          <option value="15" data-i18n="mute_15">15 dakika</option>
+          <option value="60" data-i18n="mute_60">1 saat</option>
+          <option value="240" data-i18n="mute_240">4 saat</option>
+        </select>
+      </div>
+      <div id="notification-pause-status" class="channel-add-message" role="status"></div>
       <div class="setting-row setting-row-hours" id="notify-hours-row">
         <div class="hours-label">
           <span class="setting-label" data-i18n="notify_hours">Bildirim saat aralığı</span>
@@ -147,8 +169,8 @@
 
       <div class="settings-section-title" data-i18n="backup">Yedekleme</div>
       <div class="backup-actions">
-        <button id="export-btn" class="backup-btn" data-i18n="export_list" type="button">Listeyi Dışa Aktar</button>
-        <button id="import-btn" class="backup-btn" data-i18n="import_list" type="button">Listeyi İçe Aktar</button>
+        <button id="export-btn" class="backup-btn" data-i18n="export_list" type="button">Yedeği Dışa Aktar</button>
+        <button id="import-btn" class="backup-btn" data-i18n="import_list" type="button">Yedeği İçe Aktar</button>
         <input type="file" id="import-file" accept=".json,application/json" hidden />
       </div>
       <div id="backup-message" class="backup-msg hidden"></div>
@@ -175,6 +197,8 @@
   <script src="i18n.js"></script>
   <script src="themes.js"></script>
   <script src="suggestions.js"></script>
+  <script src="../shared/channels.js"></script>
+  <script src="backup.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

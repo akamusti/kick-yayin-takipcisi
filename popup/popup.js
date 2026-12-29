@@ -1,6 +1,9 @@
 let channelResults = [];
+let channelLoadGeneration = 0;
 let searchQuery = "";
 let mutedChannelsCache = [];
+let mutedUntilCache = {};
+let liveOnly = false;
 let pinnedChannelsCache = [];
 let suggestionsCache = null;
 let statusResetTimer = null;
@@ -30,7 +33,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   // Açılışta tüm bileşenler aynı ayar ve kanal verisini kullanır.
   const data = await chrome.storage.local.get([
     ...CHANNEL_KEYS, "lang", "theme", "notificationsEnabled", "notifyStartHour",
-    "notifyEndHour", "notificationSound"
+    "notifyEndHour", "notificationSound", "notifyStreamEnd", "notificationsPausedUntil", "liveOnly"
   ]);
   const currentLang = restoreLang(data.lang);
   const currentTheme = restoreTheme(data.theme);
@@ -39,6 +42,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupThemeGrid(currentTheme);
   setupNotificationTest();
   setupSearch();
+  setupExtraSettings(data);
   setupBackup();
   setupRefresh();
   setupSuggestionsToggle(data);
@@ -97,13 +101,13 @@ function applySearchFilter() {
   cards.forEach((card) => {
     const nameEl = card.querySelector(".channel-name, .live-name");
     const name = nameEl ? nameEl.textContent.toLowerCase() : "";
-    const match = !searchQuery || name.includes(searchQuery);
+    const match = (!searchQuery || name.includes(searchQuery)) && (!liveOnly || card.classList.contains("is-live"));
     card.style.display = match ? "" : "none";
     if (match) visibleCount++;
   });
 
   if (noResults) {
-    const hasQuery = searchQuery.length > 0;
+    const hasQuery = searchQuery.length > 0 || liveOnly;
     const visible = visibleCount > 0;
     noResults.classList.toggle("hidden", !hasQuery || visible);
     if (hasQuery && !visible) {
@@ -153,6 +157,7 @@ async function refreshStaticTexts() {
   await setupIntervalSelect();
   await setupSoundSelect();
   await updateRefreshStatus();
+  await refreshPauseStatus();
   renderStats();
 }
 
@@ -442,13 +447,14 @@ async function renderStats(data) {
   data ??= await chrome.storage.local.get([
     "channels",
     "mutedChannels",
+    "mutedUntil",
     "lastCheckTime",
     "lastApiErrorCount",
     "checkIntervalMinutes"
   ]);
 
   const channels = data.channels || [];
-  const mutedTracked = (data.mutedChannels || []).filter((c) => channels.includes(c));
+  const mutedTracked = channels.filter((name) => isChannelMuted(name, data));
   const liveItems = channelResults.filter((r) => r.data && r.data.livestream !== null);
   const totalViewers = liveItems.reduce(
     (acc, r) => acc + (Number(r.data.livestream.viewer_count) || 0),
@@ -584,7 +590,7 @@ async function fetchChannels(names) {
 }
 
 const CHANNEL_KEYS = [
-  "channels", "pinnedChannels", "mutedChannels", "channelCache", "checkIntervalMinutes",
+  "channels", "pinnedChannels", "mutedChannels", "mutedUntil", "channelCache", "checkIntervalMinutes",
   "lastCheckTime", "lastApiErrorCount", "showSuggestions", "dismissedSuggestions"
 ];
 
@@ -609,6 +615,7 @@ function renderChannelResults(container, results, data) {
 }
 
 async function loadChannels(data) {
+  const generation = ++channelLoadGeneration;
   const container = document.getElementById("channel-list");
   if (!container) return;
 
@@ -619,6 +626,7 @@ async function loadChannels(data) {
   const pinnedChannels = data.pinnedChannels || [];
   pinnedChannelsCache = pinnedChannels;
   mutedChannelsCache = data.mutedChannels || [];
+  mutedUntilCache = Object.fromEntries(Object.entries(data.mutedUntil || {}).filter(([, until]) => until > Date.now()));
   const lang = await getSavedLang();
 
   container.textContent = "";
@@ -658,6 +666,7 @@ async function loadChannels(data) {
   if (staleChannels.length === 0) return;
 
   const fetched = await fetchChannels(staleChannels);
+  if (generation !== channelLoadGeneration) return;
   const fetchedByName = new Map(fetched.map((r) => [r.name, r]));
 
   const newCache = {};
@@ -673,11 +682,12 @@ async function loadChannels(data) {
     }
   });
   try {
-    await chrome.storage.local.set({ channelCache: newCache });
+    await channelMutation({ type: "cache", entries: newCache });
   } catch (e) {
     console.error("Kanal cache'i kaydedilemedi:", e);
   }
 
+  if (generation !== channelLoadGeneration) return;
   const results = channels.map((name, i) => fetchedByName.get(name) || cachedResults[i]);
   renderChannelResults(container, results, data);
 }
@@ -827,42 +837,6 @@ function renderSuggestionCard(container, item) {
 
 let channelAdditionInProgress = false;
 
-function parseChannelName(value) {
-  let name = value.toLowerCase();
-  if (/^(https?:\/\/|(?:www\.)?kick\.com\/)/.test(name)) {
-    try {
-      const url = new URL(name.includes("://") ? name : "https://" + name);
-      if (!["https:", "http:"].includes(url.protocol) ||
-          !["kick.com", "www.kick.com"].includes(url.hostname) ||
-          url.username || url.password || url.port ||
-          !/^\/[^/]+\/?$/.test(url.pathname)) return null;
-      name = url.pathname.replace(/^\/|\/$/g, "");
-    } catch {
-      return null;
-    }
-  }
-  return /^[a-z0-9_-]+$/.test(name) ? name : null;
-}
-
-async function validateChannel(name) {
-  try {
-    const response = await fetch(
-      `https://kick.com/api/v1/channels/${encodeURIComponent(name)}`,
-      { cache: "no-store", signal: AbortSignal.timeout(6000) }
-    );
-    if (response.status === 404) return { name, error: "channel_not_found" };
-    if (!response.ok) return { name, error: "channel_check_failed" };
-    const data = await response.json();
-    if (!data || typeof data.slug !== "string" || data.slug.toLowerCase() !== name ||
-        !data.user || !Object.hasOwn(data, "livestream")) {
-      return { name, error: "channel_check_failed" };
-    }
-    return { name, data, fetchedAt: Date.now() };
-  } catch {
-    return { name, error: "channel_check_failed" };
-  }
-}
-
 async function addChannels(input) {
   if (channelAdditionInProgress) return [input];
   channelAdditionInProgress = true;
@@ -886,18 +860,11 @@ async function addChannels(input) {
     await Promise.all(Array.from({ length: Math.min(6, pending.length) }, worker));
 
     // Ağ yanıtını beklerken yapılan kanal değişikliklerini koru.
-    const latest = await chrome.storage.local.get(["channels", "channelCache"]);
-    const channels = latest.channels || [];
-    const cache = latest.channelCache || {};
-    let added = 0;
-    for (const result of results) {
-      if (result.error || channels.includes(result.name)) continue;
-      channels.push(result.name);
-      cache[result.name] = { data: result.data, fetchedAt: result.fetchedAt };
-      added++;
-    }
+    const addedNames = await channelMutation({
+      type: "add", entries: results.filter((result) => !result.error)
+    });
+    const added = addedNames.length;
     if (added) {
-      await chrome.storage.local.set({ channels, channelCache: cache });
       loadChannels().catch(console.error);
       chrome.runtime.sendMessage({ action: "updateBadge" }).catch(console.error);
     }
@@ -928,22 +895,16 @@ async function addChannel(channelName) {
   return addChannels(channelName);
 }
 
-async function removeChannel(channelName) {
-  const data = await chrome.storage.local.get(["channels", "pinnedChannels", "mutedChannels"]);
-  let channels = data.channels || [];
-  let pinnedChannels = data.pinnedChannels || [];
-  let mutedChannels = data.mutedChannels || [];
+async function channelMutation(change) {
+  const response = await chrome.runtime.sendMessage({ action: "channelMutation", change });
+  if (!response || response.error) throw new Error("Kanal değişikliği kaydedilemedi");
+  return response.result;
+}
 
-  channels = channels.filter((name) => name !== channelName);
-  pinnedChannels = pinnedChannels.filter((name) => name !== channelName);
-  mutedChannels = mutedChannels.filter((name) => name !== channelName);
-  await chrome.storage.local.set({
-    channels: channels,
-    pinnedChannels: pinnedChannels,
-    mutedChannels: mutedChannels
-  });
+async function removeChannel(channelName) {
+  await channelMutation({ type: "remove", name: channelName });
   await loadChannels();
-  chrome.runtime.sendMessage({ action: "updateBadge" });
+  chrome.runtime.sendMessage({ action: "updateBadge" }).catch(console.error);
 }
 
 function getStreamCategory(livestream) {
@@ -971,10 +932,9 @@ function formatViewerCount(count, lang) {
 }
 
 function formatLiveDuration(livestream) {
-  const start = livestream?.start_time || livestream?.created_at || livestream?.startTime;
+  const start = streamStartDate(livestream);
   if (!start) return "";
-  const startMs = Date.parse(String(start).replace(" ", "T"));
-  if (Number.isNaN(startMs)) return "";
+  const startMs = start.getTime();
   let diff = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
   const h = Math.floor(diff / 3600);
   diff -= h * 3600;
@@ -1015,45 +975,51 @@ function renderChannelCard(container, item) {
   muteBtn.className = "mute-btn";
   muteBtn.type = "button";
   getSavedLang().then((lang) => {
-    applyMuteState(muteBtn, card, mutedChannelsCache.includes(item.name), lang);
+    applyMuteState(muteBtn, card, isChannelMuted(item.name, { mutedChannels: mutedChannelsCache, mutedUntil: mutedUntilCache }), lang);
   });
 
   muteBtn.addEventListener("click", async () => {
-    const mData = await chrome.storage.local.get(["mutedChannels"]);
-    let mutedList = mData.mutedChannels || [];
-    const isMuted = mutedList.includes(item.name);
-    if (isMuted) {
-      mutedList = mutedList.filter((n) => n !== item.name);
-    } else {
-      mutedList.push(item.name);
-    }
-    await chrome.storage.local.set({ mutedChannels: mutedList });
-    mutedChannelsCache = mutedList;
-    const lang = await getSavedLang();
-    applyMuteState(muteBtn, card, !isMuted, lang);
-    renderStats();
+    const data = await chrome.storage.local.get(["mutedChannels", "mutedUntil"]);
+    await channelMutation({
+      type: "mute", name: item.name,
+      duration: isChannelMuted(item.name, data) ? 0 : "forever"
+    });
+    await loadChannels();
   });
 
+  const muteSelect = document.createElement("select");
+  muteSelect.className = "mute-duration";
+  getSavedLang().then((lang) => {
+    muteSelect.title = t("mute_duration", lang);
+    muteSelect.setAttribute("aria-label", t("mute_duration", lang));
+    for (const [value, key] of [["", "mute_duration"], ["15", "mute_15"], ["60", "mute_60"], ["240", "mute_240"]]) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = t(key, lang);
+      muteSelect.appendChild(option);
+    }
+    const until = mutedUntilCache[item.name];
+    if (until > Date.now()) {
+      muteSelect.title += " — " + t("muted_until", lang).replace("{time}", new Date(until).toLocaleString(lang));
+    }
+  });
+  muteSelect.addEventListener("change", async () => {
+    if (!muteSelect.value) return;
+    muteSelect.disabled = true;
+    try {
+      await channelMutation({ type: "mute", name: item.name, duration: Number(muteSelect.value) });
+      await loadChannels();
+    } finally {
+      muteSelect.disabled = false;
+    }
+  });
   actionsDiv.appendChild(pinBtn);
   actionsDiv.appendChild(muteBtn);
+  actionsDiv.appendChild(muteSelect);
   actionsDiv.appendChild(deleteBtn);
 
   pinBtn.addEventListener("click", async () => {
-    const pData = await chrome.storage.local.get(["pinnedChannels"]);
-    let pinnedList = pData.pinnedChannels || [];
-    const isPinned = pinnedList.includes(item.name);
-    if (isPinned) {
-      pinnedList = pinnedList.filter((n) => n !== item.name);
-    } else {
-      pinnedList.push(item.name);
-    }
-    await chrome.storage.local.set({ pinnedChannels: pinnedList });
-    pinnedChannelsCache = pinnedList;
-    pinBtn.classList.toggle("pinned", !isPinned);
-    card.classList.toggle("pinned", !isPinned);
-    getSavedLang().then((lang) => {
-      pinBtn.title = t(isPinned ? "pin" : "unpin", lang);
-    });
+    await channelMutation({ type: "pin", name: item.name });
     await loadChannels();
   });
 
@@ -1184,6 +1150,17 @@ function renderChannelCard(container, item) {
         statusSpan.textContent = `\u25CF ${t("live", lang)}`;
       });
 
+      const start = streamStartDate(item.data.livestream);
+      if (start) {
+        const started = document.createElement("span");
+        started.className = "stream-start";
+        getSavedLang().then((lang) => {
+          started.textContent = t("stream_started", lang).replace("{time}",
+            start.toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" }));
+          started.title = start.toLocaleString(lang);
+        });
+        liveMain.appendChild(started);
+      }
       liveFoot.appendChild(statusSpan);
       liveFoot.appendChild(actionsDiv);
       card.appendChild(liveFoot);
@@ -1232,7 +1209,7 @@ function renderChannelCard(container, item) {
   // Kartın boş bir yerine tıklanınca da yayın açılsın (buton/link tıklamaları hariç)
   card.classList.add("clickable");
   card.addEventListener("click", (e) => {
-    if (e.target.closest("a, button")) return;
+    if (e.target.closest("a, button, select, option, input")) return;
     chrome.tabs.create({ url: `https://kick.com/${item.name}` });
   });
 
@@ -1255,9 +1232,9 @@ function setupBackup() {
 
   exportBtn.addEventListener("click", async () => {
     try {
-      const data = await chrome.storage.local.get(["channels"]);
-      const channels = data.channels || [];
-      const blob = new Blob([JSON.stringify(channels, null, 2)], { type: "application/json" });
+      const data = await chrome.storage.local.get(BACKUP_KEYS);
+      const settings = readBackup({ format: "kick-notifier", version: 1, settings: { ...data, channels: data.channels || [] } });
+      const blob = new Blob([JSON.stringify({ format: "kick-notifier", version: 1, settings }, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -1284,23 +1261,11 @@ function setupBackup() {
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);
-      if (!Array.isArray(parsed)) throw new Error("invalid");
-      const channels = parsed
-        .filter((c) => typeof c === "string")
-        .map((c) => c.trim().toLowerCase().replace(/^@/, ""))
-        .filter((c) => c.length > 0);
-      const deduped = [...new Set(channels)];
-      const extraData = await chrome.storage.local.get(["pinnedChannels", "mutedChannels"]);
-      const keptPins = (extraData.pinnedChannels || []).filter((p) => deduped.includes(p));
-      const keptMutes = (extraData.mutedChannels || []).filter((m) => deduped.includes(m));
-      await chrome.storage.local.set({
-        channels: deduped,
-        pinnedChannels: keptPins,
-        mutedChannels: keptMutes
-      });
+      const current = await chrome.storage.local.get(BACKUP_KEYS);
+      const restored = readBackup(parsed, current);
+      await channelMutation({ type: "import", data: restored });
       showMessage(t("import_success", lang), false);
-      await loadChannels();
-      chrome.runtime.sendMessage({ action: "updateBadge" });
+      window.location.reload();
     } catch (err) {
       console.error("İçe aktarma hatası:", err);
       showMessage(t("import_error", lang), true);
@@ -1309,3 +1274,43 @@ function setupBackup() {
     }
   });
 }
+
+function setupExtraSettings(data) {
+  const endToggle = document.getElementById("toggle-stream-end");
+  endToggle.checked = data.notifyStreamEnd === true;
+  endToggle.addEventListener("change", () => {
+    chrome.storage.local.set({ notifyStreamEnd: endToggle.checked }).catch(console.error);
+  });
+  const liveToggle = document.getElementById("toggle-live-only");
+  liveOnly = data.liveOnly === true;
+  liveToggle.checked = liveOnly;
+  liveToggle.addEventListener("change", async () => {
+    liveOnly = liveToggle.checked;
+    applySearchFilter();
+    await chrome.storage.local.set({ liveOnly });
+  });
+  const pause = document.getElementById("notification-pause");
+  refreshPauseStatus(data.notificationsPausedUntil || 0);
+  pause.addEventListener("change", async () => {
+    const until = Number(pause.value) ? Date.now() + Number(pause.value) * 60000 : 0;
+    await chrome.storage.local.set({ notificationsPausedUntil: until });
+    refreshPauseStatus(until);
+    pause.value = "";
+  });
+}
+
+async function refreshPauseStatus(until) {
+  if (until === undefined) {
+    const data = await chrome.storage.local.get(["notificationsPausedUntil"]);
+    until = data.notificationsPausedUntil;
+  }
+  const lang = await getSavedLang();
+  document.getElementById("notification-pause-status").textContent = until > Date.now()
+    ? t("paused_until", lang).replace("{time}", new Date(until).toLocaleString(lang)) : "";
+}
+
+// Süreli susturma bitince açık popup'taki gösterimi de yenile.
+setInterval(async () => {
+  await refreshPauseStatus();
+  if (Object.values(mutedUntilCache).some((until) => until <= Date.now())) await loadChannels();
+}, 60000);
