@@ -27,15 +27,19 @@
 
     <div class="panel active" id="panel-channels">
       <div class="input-group">
-        <input 
-          type="text" 
-          id="channel-input" 
+        <input
+          type="text"
+          id="channel-input"
           data-i18n-placeholder="channel_placeholder"
-          placeholder="Kanal adı girin..." 
+          placeholder="Kanal adı veya Kick bağlantısı..."
+          aria-describedby="channel-add-hint channel-add-status"
           autocomplete="off"
         />
         <button id="add-channel-btn" data-i18n="add" type="button">Ekle</button>
       </div>
+
+      <div id="channel-add-hint" class="channel-add-message" data-i18n="channel_add_hint">Birden fazla kanalı virgülle veya boşlukla ayırın.</div>
+      <div id="channel-add-status" class="channel-add-message" role="status" aria-live="polite"></div>
 
       <div class="refresh-row">
         <div id="refresh-status" class="refresh-status"></div>
@@ -47,11 +51,11 @@
 
       <div class="search-group">
         <svg class="search-icon" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14z"/></svg>
-        <input 
-          type="text" 
-          id="search-input" 
+        <input
+          type="text"
+          id="search-input"
           data-i18n-placeholder="search_placeholder"
-          placeholder="Takip ettiğin yayıncılarda ara..." 
+          placeholder="Takip ettiğin yayıncılarda ara..."
           autocomplete="off"
         />
       </div>

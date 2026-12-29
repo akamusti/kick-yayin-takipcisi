@@ -52,21 +52,25 @@ document.addEventListener("DOMContentLoaded", async () => {
   const channelInput = document.getElementById("channel-input");
 
   if (addChannelBtn && channelInput) {
-    addChannelBtn.addEventListener("click", async () => {
-      const channelName = channelInput.value.trim().toLowerCase();
-      if (channelName) {
-        await addChannel(channelName);
-        channelInput.value = "";
+    const submit = async () => {
+      if (channelAdditionInProgress) return;
+      const input = channelInput.value.trim();
+      if (!input) return;
+      addChannelBtn.disabled = true;
+      channelInput.disabled = true;
+      try {
+        const remaining = await addChannels(input);
+        channelInput.value = remaining.join(", ");
+      } finally {
+        addChannelBtn.disabled = false;
+        channelInput.disabled = false;
       }
-    });
-
-    channelInput.addEventListener("keypress", async (e) => {
-      if (e.key === "Enter") {
-        const channelName = channelInput.value.trim().toLowerCase();
-        if (channelName) {
-          await addChannel(channelName);
-          channelInput.value = "";
-        }
+    };
+    addChannelBtn.addEventListener("click", submit);
+    channelInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        submit();
       }
     });
   }
@@ -789,8 +793,12 @@ function renderSuggestionCard(container, item) {
   });
   addBtn.addEventListener("click", async () => {
     addBtn.disabled = true;
-    await addChannel(item.name);
-    renderSuggestions();
+    try {
+      await addChannel(item.name);
+      renderSuggestions();
+    } finally {
+      addBtn.disabled = false;
+    }
   });
 
   const dismissBtn = document.createElement("button");
@@ -817,16 +825,107 @@ function renderSuggestionCard(container, item) {
   container.appendChild(card);
 }
 
-async function addChannel(channelName) {
-  const data = await chrome.storage.local.get(["channels"]);
-  let channels = data.channels || [];
+let channelAdditionInProgress = false;
 
-  if (!channels.includes(channelName)) {
-    channels.push(channelName);
-    await chrome.storage.local.set({ channels: channels });
-    await loadChannels();
-    chrome.runtime.sendMessage({ action: "updateBadge" });
+function parseChannelName(value) {
+  let name = value.toLowerCase();
+  if (/^(https?:\/\/|(?:www\.)?kick\.com\/)/.test(name)) {
+    try {
+      const url = new URL(name.includes("://") ? name : "https://" + name);
+      if (!["https:", "http:"].includes(url.protocol) ||
+          !["kick.com", "www.kick.com"].includes(url.hostname) ||
+          url.username || url.password || url.port ||
+          !/^\/[^/]+\/?$/.test(url.pathname)) return null;
+      name = url.pathname.replace(/^\/|\/$/g, "");
+    } catch {
+      return null;
+    }
   }
+  return /^[a-z0-9_-]+$/.test(name) ? name : null;
+}
+
+async function validateChannel(name) {
+  try {
+    const response = await fetch(
+      `https://kick.com/api/v1/channels/${encodeURIComponent(name)}`,
+      { cache: "no-store", signal: AbortSignal.timeout(6000) }
+    );
+    if (response.status === 404) return { name, error: "channel_not_found" };
+    if (!response.ok) return { name, error: "channel_check_failed" };
+    const data = await response.json();
+    if (!data || typeof data.slug !== "string" || data.slug.toLowerCase() !== name ||
+        !data.user || !Object.hasOwn(data, "livestream")) {
+      return { name, error: "channel_check_failed" };
+    }
+    return { name, data, fetchedAt: Date.now() };
+  } catch {
+    return { name, error: "channel_check_failed" };
+  }
+}
+
+async function addChannels(input) {
+  if (channelAdditionInProgress) return [input];
+  channelAdditionInProgress = true;
+  const status = document.getElementById("channel-add-status");
+  const lang = await getSavedLang();
+  status.textContent = t("channel_checking", lang);
+  const values = [...new Set(input.split(/[\s,;]+/).filter(Boolean))];
+  try {
+    const initial = await chrome.storage.local.get(["channels"]);
+    const names = [...new Set(values.map(parseChannelName).filter(Boolean))];
+    const pending = names.filter((name) => !(initial.channels || []).includes(name));
+    const results = [];
+    let nextIndex = 0;
+    // Toplu eklemede de aynı anda en fazla altı doğrulama isteği gönder.
+    const worker = async () => {
+      while (nextIndex < pending.length) {
+        const name = pending[nextIndex++];
+        results.push(await validateChannel(name));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, pending.length) }, worker));
+
+    // Ağ yanıtını beklerken yapılan kanal değişikliklerini koru.
+    const latest = await chrome.storage.local.get(["channels", "channelCache"]);
+    const channels = latest.channels || [];
+    const cache = latest.channelCache || {};
+    let added = 0;
+    for (const result of results) {
+      if (result.error || channels.includes(result.name)) continue;
+      channels.push(result.name);
+      cache[result.name] = { data: result.data, fetchedAt: result.fetchedAt };
+      added++;
+    }
+    if (added) {
+      await chrome.storage.local.set({ channels, channelCache: cache });
+      loadChannels().catch(console.error);
+      chrome.runtime.sendMessage({ action: "updateBadge" }).catch(console.error);
+    }
+    const failures = values.filter((value) => {
+      const name = parseChannelName(value);
+      return !name || results.some((result) => result.name === name && result.error);
+    });
+    const messages = failures.map((value) => {
+      const name = parseChannelName(value);
+      const error = name
+        ? results.find((result) => result.name === name)?.error
+        : "channel_invalid";
+      return value + " — " + t(error, lang);
+    });
+    status.textContent = t(added ? "channels_added" : failures.length ? "channels_none_added" : "channels_already_added", lang)
+      .replace("{n}", added) + (messages.length ? " " + messages.join(" · ") : "");
+    return failures;
+  } catch (error) {
+    console.error("Kanal eklenemedi:", error);
+    status.textContent = t("channel_save_failed", lang);
+    return values;
+  } finally {
+    channelAdditionInProgress = false;
+  }
+}
+
+async function addChannel(channelName) {
+  return addChannels(channelName);
 }
 
 async function removeChannel(channelName) {
