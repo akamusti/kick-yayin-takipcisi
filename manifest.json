@@ -6,7 +6,8 @@
   "permissions": [
     "storage",
     "alarms",
-    "notifications"
+    "notifications",
+    "contextMenus"
   ],
   "host_permissions": [
     "https://*.kick.com/*"
@@ -15,7 +16,7 @@
     "extension_pages": "script-src 'self'; object-src 'self'; img-src 'self' https: data: blob:; media-src 'self';"
   },
   "background": {
-    "scripts": ["background.js"]
+    "scripts": ["shared/channels.js", "background.js"]
   },
   "action": {
     "default_popup": "popup/popup.html",
